@@ -12,44 +12,42 @@ hexo.extend.injector.register('body_end', '<script>document.addEventListener(\'D
     '    }\n' +
     '});</script>', 'default');
 
-// img lazy load
 const cheerio = require('cheerio');
-// after_post_render data不是完整的html
+const referenceStylesheet = '<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css">';
+
+function hasUnusedReferenceStylesheet(content) {
+    return content.startsWith(referenceStylesheet) && !content.includes('<span class="hint--top ');
+}
+
+function needsContentRefresh({ content }) {
+    if (!content) return false;
+    return hasUnusedReferenceStylesheet(content) ||
+        (content.startsWith('<html><head>') && (content.includes(referenceStylesheet) || content.includes('lozad')));
+}
+
+// Hexo only rerenders posts and pages whose cached content is missing.
+hexo.extend.filter.register('before_generate', function() {
+    const stale = ['Post', 'Page'].flatMap(name => this.model(name).toArray().filter(needsContentRefresh));
+    return Promise.all(stale.map(post => post.update({ $unset: { content: true } })));
+}, 5);
+
 hexo.extend.filter.register('after_post_render', function(data) {
-    const $ = cheerio.load(data.content);
-    const images = $('img');
-    if (images.length === 0) {
-        return data;
+    // hexo-reference prepends this link even when it generated no tooltip.
+    if (hasUnusedReferenceStylesheet(data.content)) {
+        data.content = data.content.slice(referenceStylesheet.length);
     }
+    if (!/<img(?=[\s/>])/i.test(data.content)) return data;
 
-    images.each(function() {
+    const $ = cheerio.load(data.content, null, false);
+    $('img').each(function() {
         const img = $(this);
-        const originalSrc = img.attr('src');
-
-        if (originalSrc && !originalSrc.startsWith('data:')) { // Don't process data URIs
-            img.attr('data-src', originalSrc);
-            img.attr('src', '');
-            img.addClass('lozad');
+        const src = img.attr('src')?.trim();
+        const srcset = img.attr('srcset')?.trim();
+        if (img.attr('loading') === undefined && (srcset || (src && !/^data:/i.test(src)))) {
             img.attr('loading', 'lazy');
         }
     });
 
     data.content = $.html();
     return data;
-});
-// after_render:html 此时的str是完整的html，且是插件压缩过之后的
-hexo.extend.filter.register('after_render:html', function (html, data) {
-    if (!data.path.endsWith('.html')) return html;
-
-    const $ = cheerio.load(html);
-    if ($('.lozad').length > 0) {
-        if ($('script[src="/js/lozad.min.js"]').length === 0) {
-            $('head').prepend('<script src="/js/lozad.min.js"></script>');
-        }
-        if ($('script:contains("observer = lozad()")').length === 0) {
-            $('body').append('<script>const observer = lozad(); observer.observe();</script>');
-        }
-    }
-
-    return $.html();
-});
+}, 20);
